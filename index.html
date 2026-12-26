@@ -26,7 +26,6 @@ section{margin-top:18px}
 h2{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.1em;margin:22px 0 10px}
 .banner{margin-top:14px;padding:12px 16px;background:#8b90a015;border:1px solid #8b90a033;border-radius:10px;color:var(--muted);font-size:13px;line-height:1.6}
 .banner b{color:var(--text)}
-.banner a{color:var(--accent);text-decoration:none}
 .verdict-card{background:linear-gradient(135deg,#6c8cff22,#34d39911);border:1px solid var(--border);border-radius:12px;padding:18px}
 .verdict-row{display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap}
 .verdict-main{flex:1;min-width:200px;text-align:center}
@@ -78,7 +77,7 @@ details.logs pre{max-height:400px;overflow:auto;font-size:11px;color:var(--text)
 </header>
 <main>
   <div class="banner">
-    ⚠️ <b>Браузерная версия.</b> Часть сервисов (Google, YouTube, Twitch, Steam, PlayStation, Microsoft, Disney+, Reddit, Anthropic API и др.) <b>не отдают CORS-заголовки</b> — их невозможно опросить из браузера без прокси. Такие проверки помечены <span style="font-family:monospace;font-size:11px;background:#8b90a022;padding:1px 5px;border-radius:4px">CORS</span>. Для полной проверки используйте PHP-версию.
+    ⚠️ <b>Браузерная версия.</b> Часть сервисов не отдают CORS-заголовки — их невозможно опросить из браузера без прокси. Такие проверки помечены <span style="font-family:monospace;font-size:11px;background:#8b90a022;padding:1px 5px;border-radius:4px">CORS</span>. Для полной проверки используйте PHP-версию.
   </div>
   <div class="actions" style="margin-top:14px">
     <button id="run">Проверить все сервисы</button>
@@ -268,7 +267,7 @@ async function rawFetch(url, opts = {}) {
 // Не делаем запрос — сразу возвращаем "недоступно (CORS)".
 
 const checks = [
-  // ═══ Геолокация — работают напрямую ═══
+  // ═══ Геолокация ═══
   { id:'geo-ipapi', group:'Геолокация', name:'ipapi.co', url:'https://ipapi.co/json/', allowStatus:[403],
     parse:({status,json})=>status===403?{access:'недоступно (403 CF)'}:{
       ip:json?.ip, country:json?.country_code,
@@ -301,15 +300,10 @@ const checks = [
     }},
 
   { id:'geo-ifconfig', group:'Геолокация', name:'ifconfig.co', url:'https://ifconfig.co/country-iso', text:true,
-    parse:({text})=>({country:/^[A-Z]{2}$/.test(text.trim())?text.trim():null})},
+    corsBlocked: true },
 
   { id:'geo-ip2location', group:'Геолокация', name:'ip2location.io', url:'https://api.ip2location.io/',
-    parse:({json})=>({
-      ip:json?.ip, country:json?.country_code,
-      isp:json?.as||null, asn:json?.asn?'AS'+json.asn:null,
-      city:json?.city_name||null,
-      isProxy:json?.is_proxy===true
-    })},
+    corsBlocked: true },
 
   { id:'geo-geojs', group:'Геолокация', name:'geojs.io', url:'https://get.geojs.io/v1/ip/country.json',
     parse:({json})=>({ip:json?.ip, country:json?.country})},
@@ -324,6 +318,7 @@ const checks = [
       isHosting:extractHosting(json)
     })},
 
+  // ipquery.io — CORS есть, но используем Accept: */* (simple), иначе preflight падает
   { id:'geo-ipquery', group:'Геолокация', name:'ipquery.io',
     custom: async () => {
       const r1 = await rawFetch('https://api.ipquery.io/');
@@ -339,8 +334,9 @@ const checks = [
         };
       }
       const ip = raw;
+      // Accept: */* — simple header, без preflight
       const r2 = await rawFetch('https://api.ipquery.io/' + encodeURIComponent(ip), {
-        headers: { Accept: 'application/json' }
+        headers: { Accept: '*/*' }
       });
       const d = r2.json || {};
       return {
@@ -353,13 +349,18 @@ const checks = [
     }},
 
   // ═══ CDN ═══
+  // Cloudflare trace — CORS есть (ChatGPT/Claude работают через тот же /cdn-cgi/trace)
   { id:'cdn-cf', group:'CDN-сети', name:'Cloudflare',
     url:'https://www.cloudflare.com/cdn-cgi/trace', text:true,
-    corsBlocked: true },
+    parse:({text})=>parseTrace(text) },
 
+  // YouTube CDN — пробуем (DNR для *.googlevideo.com может разрешать CORS)
   { id:'cdn-yt', group:'CDN-сети', name:'YouTube CDN',
     url:'https://redirector.googlevideo.com/report_mapping?di=no', text:true,
-    corsBlocked: true },
+    parse:({text})=>{
+      const m = text.match(/=> ([^ ]+)/);
+      return { node: m ? m[1] : null, country: null };
+    }},
 
   // ═══ Платформы ═══
   { id:'plat-google', group:'Платформы', name:'Google', important:true,
@@ -371,43 +372,34 @@ const checks = [
   { id:'plat-twitch', group:'Платформы', name:'Twitch',
     corsBlocked: true },
 
+  // ChatGPT — через CF trace (CORS есть)
   { id:'plat-chatgpt', group:'Платформы', name:'ChatGPT',
     custom: async () => {
-      try {
-        const r = await rawFetch('https://chatgpt.com/cdn-cgi/trace');
-        const t = parseTrace(r.text);
-        if (t.country) return { ...t, access: 'через CF trace' };
-      } catch (_) {}
-      return { country: null, access: 'недоступно (CORS)' };
+      const r = await rawFetch('https://chatgpt.com/cdn-cgi/trace');
+      const t = parseTrace(r.text);
+      if (!t.country) throw new Error('нет страны в CF trace');
+      return { ...t, access: 'через CF trace' };
     }},
 
+  // Claude — через CF trace
   { id:'plat-claude', group:'Платформы', name:'Claude',
     custom: async () => {
-      try {
-        const r = await rawFetch('https://claude.ai/cdn-cgi/trace');
-        const t = parseTrace(r.text);
-        if (t.country) return { ...t, access: 'через CF trace' };
-      } catch (_) {}
-      return { country: null, access: 'недоступно (CORS)' };
+      const r = await rawFetch('https://claude.ai/cdn-cgi/trace');
+      const t = parseTrace(r.text);
+      if (!t.country) throw new Error('нет страны в CF trace');
+      return { ...t, access: 'через CF trace' };
     }},
 
   { id:'plat-netflix', group:'Платформы', name:'Netflix',
-    url:'https://api.fast.com/netflix/speedtest/v2?https=true&token=YXNkZmFzZGxmbnNkYWZoYXNkZmhrYWxm&urlCount=1',
-    parse:({json})=>({
-      ip:json?.client?.ip,
-      country:json?.client?.location?.country||null,
-      asn:json?.client?.asn?'AS'+json.client.asn:null,
-      city:json?.client?.location?.city||null
-    })},
+    corsBlocked: true },
 
+  // Spotify — CORS заблокирован (spclient.wg.spotify.com не отдаёт ACAO)
   { id:'plat-spotify', group:'Платформы', name:'Spotify',
     custom: async () => {
-      try {
-        const r = await rawFetch('https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1&key=142b583129b2df829de3656f9eb484e6');
-        const c = r.json?.country || (r.json ? findCountry(r.json) : null);
-        if (c) return { country: c };
-      } catch (_) {}
-      return { country: null, access: 'недоступно (CORS)' };
+      const r = await rawFetch('https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1&key=142b583129b2df829de3656f9eb484e6');
+      const c = r.json?.country || (r.json ? findCountry(r.json) : null);
+      if (!c) throw new Error('нет страны в ответе');
+      return { country: c };
     }},
 
   { id:'plat-reddit', group:'Платформы', name:'Reddit',
@@ -417,12 +409,10 @@ const checks = [
     corsBlocked: true },
 
   { id:'plat-tiktok', group:'Платформы', name:'TikTok',
-    url:'https://www.tiktok.com/api/v1/web-cookie-privacy/config?appId=1988',
-    parse:({json})=>({country:findCountry(json)})},
+    corsBlocked: true },
 
   { id:'plat-apple', group:'Платформы', name:'Apple',
-    url:'https://gspe1-ssl.ls.apple.com/pep/gcc', text:true,
-    parse:({text})=>({country:/^[A-Z]{2}$/.test(text.trim())?text.trim():null})},
+    corsBlocked: true },
 
   { id:'plat-steam', group:'Платформы', name:'Steam',
     corsBlocked: true },
@@ -431,14 +421,9 @@ const checks = [
     corsBlocked: true },
 
   { id:'plat-ookla', group:'Платформы', name:'Ookla',
-    url:'https://www.speedtest.net/api/js/config-sdk',
-    parse:({json})=>({
-      country:findCountry(json),
-      ip:json?.ipAddress,
-      isp:json?.ispName||null,
-      city:json?.location?.cityName||null
-    })},
+    corsBlocked: true },
 
+  // JetBrains — CORS разрешён, работает напрямую
   { id:'plat-jetbrains', group:'Платформы', name:'JetBrains',
     url:'https://data.services.jetbrains.com/geo',
     headers:{ Accept: 'application/json, text/plain, */*' },
@@ -475,8 +460,17 @@ const checks = [
     url:'https://api.openai.com/v1/models', allowStatus:[400,401,403,404],
     parse:({status,text})=>({ country:null, access: aiAccess(status, text) })},
 
+  // Anthropic — добавляем anthropic-dangerous-direct-browser-access: true
   { id:'ai-anthropic', group:'ИИ-сервисы', name:'Anthropic API',
-    corsBlocked: true },
+    url:'https://api.anthropic.com/v1/messages', method:'POST',
+    allowStatus:[400,401,403,404],
+    headers:{
+      'Content-Type': 'application/json',
+      'anthropic-version': '2023-06-01',
+      'anthropic-dangerous-direct-browser-access': 'true'
+    },
+    body: JSON.stringify({ model:'claude-3-haiku-20240307', max_tokens:1, messages:[{role:'user', content:'hi'}] }),
+    parse:({status,text})=>({ country:null, access: aiAccess(status, text) })},
 
   { id:'ai-grok', group:'ИИ-сервисы', name:'Grok API',
     url:'https://api.x.ai/v1/models', allowStatus:[400,401,403,404],
@@ -549,7 +543,6 @@ async function runSingleCheck(c, log) {
   };
   const start = Date.now();
 
-  // Заведомо CORS-блокированные — не тратим время
   if (c.corsBlocked) {
     entry.error = 'недоступно (CORS)';
     entry.durationMs = Date.now() - start;
@@ -891,7 +884,7 @@ function render(results) {
     if (corsBlocked.length) {
       corsHtml = '<div class="verdict-cors">🚫 <b>Из браузера недоступно (CORS):</b> ' +
         esc(corsBlocked.map(r => r.name).join(', ')) +
-        '<br><span style="font-size:11px;opacity:.8">Это ограничение браузера, не сети. Для полной проверки (Google, YouTube, Twitch, Steam, PlayStation, Microsoft, Disney+, Reddit, Anthropic API, Cloudflare trace и др.) используйте PHP-версию.</span>' +
+        '<br><span style="font-size:11px;opacity:.8">Это ограничение браузера, не сети. Для полной проверки используйте PHP-версию.</span>' +
         '</div>';
     }
 
