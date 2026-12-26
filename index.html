@@ -73,7 +73,7 @@ details.logs pre{max-height:400px;overflow:auto;font-size:11px;color:var(--text)
 </header>
 <main>
   <div class="banner">
-    ⚠️ <b>Браузерная версия.</b> Здесь только проверки, которые работают из браузера напрямую (CORS разрешён). Часть сервисов (Google, YouTube, Microsoft, Apple, Steam, PlayStation и др.) не отдают CORS-заголовки — их проверка доступна в PHP-версии.
+    ⚠️ <b>Браузерная версия.</b> Здесь только проверки, которые работают из браузера напрямую (CORS разрешён). Часть сервисов (Google, YouTube, Microsoft, Apple, Steam, PlayStation, Spotify и др.) не отдают CORS или отклоняют браузерный Origin — их проверка доступна в PHP-версии.
   </div>
   <div class="actions" style="margin-top:14px">
     <button id="run">Проверить все сервисы</button>
@@ -98,7 +98,7 @@ details.logs pre{max-height:400px;overflow:auto;font-size:11px;color:var(--text)
 // ═══════════════════════ КОНСТАНТЫ ═══════════════════════
 
 const CN_AI_IDS = ['ai-qwen-cn','ai-kimi-cn','ai-glm-cn','ai-minimax-cn','ai-siliconflow'];
-const IMPORTANT_PLATFORMS = ['Spotify'];  // из оставшихся работающих
+const IMPORTANT_PLATFORMS = [];  // из оставшихся — нет крупных, Spotify убран
 
 // ═══════════════════════ HELPERS ═══════════════════════
 
@@ -260,7 +260,7 @@ async function rawFetch(url, opts = {}) {
 
 // ═══════════════════════ ПРОВЕРКИ ═══════════════════════
 // Только то, что работает из браузера напрямую (CORS разрешён).
-// Всё, что требовало CORS/прокси — убрано.
+// Всё, что требовало CORS/прокси, а также Spotify — убрано.
 
 const checks = [
   // ═══ Геолокация ═══
@@ -342,7 +342,6 @@ const checks = [
     parse:({text})=>parseTrace(text) },
 
   // ═══ Платформы ═══
-  // ChatGPT, Claude, Spotify — через CF trace (CORS ok, работает без прокси)
   { id:'plat-chatgpt', group:'Платформы', name:'ChatGPT',
     custom: async () => {
       const r = await rawFetch('https://chatgpt.com/cdn-cgi/trace');
@@ -359,14 +358,6 @@ const checks = [
       return { ...t, access: 'через CF trace' };
     }},
 
-  { id:'plat-spotify', group:'Платформы', name:'Spotify',
-    custom: async () => {
-      const r = await rawFetch('https://www.spotify.com/cdn-cgi/trace');
-      const t = parseTrace(r.text);
-      if (!t.country) throw new Error('нет страны в CF trace');
-      return { ...t, access: 'через CF trace' };
-    }},
-
   { id:'plat-jetbrains', group:'Платформы', name:'JetBrains',
     url:'https://data.services.jetbrains.com/geo',
     headers:{ Accept: 'application/json, text/plain, */*' },
@@ -377,14 +368,6 @@ const checks = [
       const m = t.match(/"code"\s*:\s*"([A-Z]{2})"/);
       return { country: m ? m[1] : null };
     }},
-
-  // ═══ Доступность ═══
-  { id:'avail-spotify', group:'Доступность', name:'Spotify Регистрация',
-    url:'https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1&key=142b583129b2df829de3656f9eb484e6',
-    parse:({json})=>({
-      country: json?.country || null,
-      access: [120, 320].includes(json?.status) ? 'нет' : 'есть'
-    })},
 
   // ═══ ИИ-сервисы ═══
   { id:'ai-openai', group:'ИИ-сервисы', name:'OpenAI API',
@@ -628,7 +611,7 @@ function formatCompactLogs(results, totalMs) {
 
   lines.push('');
 
-  const groups = ['Геолокация','CDN-сети','Платформы','Доступность','ИИ-сервисы'];
+  const groups = ['Геолокация','CDN-сети','Платформы','ИИ-сервисы'];
   for (const g of groups) {
     const gr = results.filter(r => r.group === g);
     if (!gr.length) continue;
@@ -640,7 +623,7 @@ function formatCompactLogs(results, totalMs) {
       const msText = ms ? '  ' + (ms / 1000).toFixed(1) + 's' : '';
       if (r.ok) {
         const parts = [];
-        if (r.status && g !== 'Доступность' && g !== 'ИИ-сервисы') parts.push(String(r.status));
+        if (r.status && g !== 'ИИ-сервисы') parts.push(String(r.status));
         if (r.country) parts.push(r.country);
         if (r.ip) parts.push(r.ip);
         if (r.asn) parts.push(r.asn);
@@ -772,7 +755,7 @@ function render(results) {
     if (mismPlatforms.length) {
       warnHtml = '<div class="verdict-warn">⚠️ <b>Крупные сервисы считают вас из другой страны:</b><br>' +
         mismPlatforms.map(p => '<b>' + esc(p.name) + '</b> → ' + esc(p.country) + ' (' + esc(countryName(p.country)) + ')').join(' · ') +
-        '<br><span style="font-size:12px;opacity:.8">Это влияет на YouTube Premium, ленты, рекламу и доступность контента.</span>' +
+        '<br><span style="font-size:12px;opacity:.8">Это влияет на ленты, рекламу и доступность контента.</span>' +
         '</div>';
     }
 
@@ -804,7 +787,7 @@ function render(results) {
       '</div>';
   }
 
-  const groups = ['Платформы','CDN-сети','Доступность','ИИ-сервисы','Геолокация'];
+  const groups = ['Платформы','CDN-сети','ИИ-сервисы','Геолокация'];
   let html = '';
   for (const gn of groups) {
     const gr = results.filter(r => r.group === gn);
